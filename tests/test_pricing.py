@@ -27,9 +27,9 @@ def test_estimate_cost_output_only():
 
 def test_estimate_cost_opus_vs_sonnet():
     usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
-    opus = estimate_cost("claude-opus-4-7", usage)   # 15 + 75 = $90
+    opus = estimate_cost("claude-opus-4-7", usage)   # 4 + 20 = $24
     sonnet = estimate_cost("claude-sonnet-4-6", usage)  # 3 + 15 = $18
-    assert abs(opus - 90.0) < 1e-9
+    assert abs(opus - 24.0) < 1e-9
     assert abs(sonnet - 18.0) < 1e-9
 
 
@@ -103,11 +103,11 @@ def test_estimate_cost_realistic_record():
         },
     }
     cost = estimate_cost("claude-opus-4-7", usage)
-    # Opus rates: input $15, output $75, cache_read $1.50, cache_write_1h $30
+    # Opus rates: input $4, output $20, cache_read $0.20, cache_write_1h $8
     expected = (
-        6 * 15.0
-        + 240 * 75.0
-        + 16928 * 1.50
-        + 11714 * 30.0
+        6 * 4.0
+        + 240 * 20.0
+        + 16928 * 0.20
+        + 11714 * 8.0
     ) / 1_000_000.0
     assert abs(cost - expected) < 1e-9

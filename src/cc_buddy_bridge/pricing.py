@@ -2,11 +2,13 @@
 
 Pure-function module: takes a ``model`` id + ``usage`` dict (as it appears in
 ~/.claude/projects/*.jsonl assistant records) and returns a USD estimate.
+The daemon converts to CAD for display (see fx.py); rates here stay in USD
+because that's how Anthropic publishes them.
 
-Rates as of 2026-05, USD per million tokens. Two cache-write tiers exist
-because the 1-hour extended cache costs ~2× the 5-minute default cache.
-Cache reads are ~10% of the input rate. Override rates by editing this
-file or fork — there's intentionally no separate config layer to manage.
+USD per million tokens. Opus rates updated 2026-12; Sonnet/Haiku as of
+2026-05. Two cache-write tiers exist because the 1-hour extended cache costs
+more than the 5-minute default cache. Override rates by editing this file or
+fork — there's intentionally no separate config layer to manage.
 
 This is an *estimate*, not a billing source of truth. We don't account for
 service_tier discounts, batch pricing, or per-request volume tiers. Good
@@ -17,7 +19,7 @@ from __future__ import annotations
 
 # input / output / cache_write_5m / cache_write_1h / cache_read
 _RATES: dict[str, dict[str, float]] = {
-    "opus":   {"input": 15.0, "output": 75.0, "cache_write_5m": 18.75, "cache_write_1h": 30.0, "cache_read": 1.50},
+    "opus":   {"input":  4.0, "output": 20.0, "cache_write_5m":  5.00, "cache_write_1h":  8.0, "cache_read": 0.20},
     "sonnet": {"input":  3.0, "output": 15.0, "cache_write_5m":  3.75, "cache_write_1h":  6.0, "cache_read": 0.30},
     "haiku":  {"input":  1.0, "output":  5.0, "cache_write_5m":  1.25, "cache_write_1h":  2.0, "cache_read": 0.10},
 }

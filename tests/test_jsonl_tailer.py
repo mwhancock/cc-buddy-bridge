@@ -114,8 +114,8 @@ def test_cost_accumulates_alongside_tokens(tmp_path: Path):
         }},
     ])
     tailer = _sync_sweep(tmp_path)
-    # Sonnet (3 + 15) + Opus (75) = $93
-    assert abs(tailer._cost_per_file[str(jsonl)] - 93.0) < 1e-6
+    # Sonnet (3 + 15) + Opus (20) = $38
+    assert abs(tailer._cost_per_file[str(jsonl)] - 38.0) < 1e-6
     # Both records lack a timestamp, so today's dict stays empty.
     assert tailer._today_cost_per_file.get(str(jsonl), 0.0) == 0.0
 
