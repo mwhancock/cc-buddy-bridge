@@ -64,6 +64,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_push.add_argument("path", help="Path to the character folder")
 
+    p_test = sub.add_parser(
+        "test-telemetry",
+        help="Send sample Claude Code / OpenRouter packets to the stick (daemon must be stopped)",
+    )
+    p_test.add_argument("--device-name", default="Claude", help="BLE name prefix (default: Claude)")
+    p_test.add_argument("--device-address", default=None, help="BLE address to connect to")
+    p_test.add_argument("--interval", type=float, default=8.0, help="Seconds per mode (default: 8)")
+    p_test.add_argument("--cycles", type=int, default=3, help="Times through both modes (0 = until Ctrl-C)")
+    p_test.add_argument("--dry-run", action="store_true", help="Print the packets without using Bluetooth")
+    p_test.add_argument("--socket", default=None, help="Daemon IPC override, for the running-daemon check")
+
     p_update = sub.add_parser(
         "check-update",
         help="Check GitHub for a newer cc-buddy-bridge release (forces refresh)",
@@ -116,6 +127,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "hud":
         from .hud import run as hud_run
         return hud_run(ascii_only=args.ascii, socket_path=args.socket)
+    if args.cmd == "test-telemetry":
+        from .test_telemetry import run as test_run
+        return test_run(args.device_name, args.device_address, args.interval, args.cycles,
+                        dry_run=args.dry_run, socket_path=args.socket)
     if args.cmd == "unpair":
         return _run_unpair()
     if args.cmd == "push-character":
