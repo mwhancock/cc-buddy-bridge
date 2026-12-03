@@ -24,10 +24,12 @@ you approve or deny right from the stick's buttons.
 - **Physical 2FA for risky tools** — set `defaultMode: bypassPermissions` everywhere except the desk buddy. A/B buttons on the stick decide allow/deny for the few operations you flagged on `permissions.ask`.
 - **Smart matcher** — auto-allow trivial Bash (`ls`/`cat`/`grep`/...), always-ask risky (`rm`/`curl`/`git push`/...), defer the rest to the stick. TOML-overridable.
 - **Live stick HUD** — assistant replies mirror to the stick within ~500 ms via a JSONL tailer (no Stop-hook flush race).
-- **Statusline** — `cc-buddy-bridge hud` renders battery / encryption / **tokens today** / **estimated USD spend today** / pending prompts in your prompt bar; composes with [claude-hud](https://github.com/jarrodwatts/claude-hud).
+- **Statusline** — `cc-buddy-bridge hud` renders battery / encryption / **tokens today** / **estimated CAD spend today** / pending prompts in your prompt bar; composes with [claude-hud](https://github.com/jarrodwatts/claude-hud).
 - **One-command install + autostart** — `cc-buddy-bridge install --service` picks the right backend per OS: launchd (macOS), systemd user unit (Linux), Task Scheduler (Windows).
 - **Custom GIF characters** — `cc-buddy-bridge push-character ./pack/` uploads a folder of frames over BLE with chunked flow control.
 - **Release notifications + self-update** — daemon pings GitHub releases once a day; hud renders `↑ vX.Y.Z` when a newer tag exists. `cc-buddy-bridge check-update` for a one-off check, `cc-buddy-bridge update` to actually pull + reinstall + restart the daemon. Opt out of polling with `CC_BUDDY_BRIDGE_NO_UPDATE_CHECK=1`.
+- **Model / spend / allowance telemetry** — every heartbeat also carries `model`, `provider` (`anthropic` / `bedrock` / `vertex` / `foundry`), `cost_cad` (estimated, all transcripts, converted at the Bank of Canada daily USD/CAD rate), `tokens_used`, and your Claude subscription allowance: `allow_5h_pct`, `allow_7d_pct` (0–100, or `-1` when unknown) and `allow_reset` (epoch seconds when the 5-hour window resets, `-1` when unknown). See [Subscription allowance](#subscription-allowance).
+- **OpenRouter proxy (optional)** — a local pass-through so OpenCode, pi or your own scripts drive the buddy's busy/idle state, model and spend too. See [OpenRouter proxy](#openrouter-proxy-optional).
 - **Optional CJK display on the stick** — fork-only firmware variants render Simplified Chinese and Japanese (Traditional Chinese still planned) at 12×12 px using [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font) (OFL). Bridge auto-switches its wire codec when you set `CC_BUDDY_CJK_TARGET=zh-CN` (or `ja`). See [CJK display on the stick](#cjk-display-on-the-stick-optional).
 
 ## How it works
@@ -215,11 +217,17 @@ Other states the same line goes through:
 ```
 
 The tokens segment sums today's `usage.output_tokens` across
-`~/.claude/projects/*.jsonl`. The cost segment estimates USD from the
+`~/.claude/projects/*.jsonl`. The cost segment estimates spend from the
 same records using `input + output + cache writes/reads × per-model
-rates`. Rates table lives in [`pricing.py`](src/cc_buddy_bridge/pricing.py) —
-edit to override or add models. Not a billing source of truth; treat
-as a heads-up.
+rates`, then converts to CAD. Rates table (USD, as Anthropic publishes
+them) lives in [`pricing.py`](src/cc_buddy_bridge/pricing.py) — edit to
+override or add models. Not a billing source of truth; treat as a heads-up.
+
+The USD→CAD rate is the Bank of Canada's daily average, fetched from its
+[Valet API](https://www.bankofcanada.ca/valet/docs) at most once a day and
+cached next to the update-check cache (`fx_usdcad.json`). If the fetch
+fails, the last cached rate is used, then a built-in fallback. Pin a fixed
+rate (and skip the fetch) with `export CC_BUDDY_USD_CAD_RATE=1.40`.
 
 ## Working with Claude Code's `permissions` config
 
@@ -392,6 +400,98 @@ export CC_BUDDY_BRIDGE_NO_UPDATE_CHECK=1
 Cache lives at `~/Library/Caches/cc-buddy-bridge/update_check.json` on macOS,
 `$XDG_CACHE_HOME/cc-buddy-bridge/...` on Linux, and
 `%LOCALAPPDATA%\cc-buddy-bridge\update_check.json` on Windows.
+
+## Subscription allowance
+
+The daemon reads the OAuth access token Claude Code already stores
+(`$CLAUDE_CONFIG_DIR/.credentials.json` or `~/.claude/.credentials.json`;
+on Linux it falls back to the Secret Service keyring via the optional
+`pip install -e '.[keyring]'` extra or libsecret's `secret-tool`) and calls
+`GET https://api.anthropic.com/api/oauth/usage` to read the 5-hour and
+7-day utilization.
+
+- At most one request every 3–5 minutes (default 4; set
+  `CC_BUDDY_ALLOWANCE_POLL_SECS`, clamped to 180–300).
+- The token is only read, never refreshed: refreshing would rotate
+  Claude Code's refresh token and log it out. If the token has expired, the
+  stick shows `-1` until Claude Code next refreshes it.
+- No token, an expired token, a network error, or an unexpected response all
+  give `-1`; the daemon keeps running.
+- Disable entirely (no credential read, no network):
+  `export CC_BUDDY_BRIDGE_NO_ALLOWANCE=1`.
+
+## OpenRouter proxy (optional)
+
+Make the buddy react to OpenRouter traffic from other tools (OpenCode, pi,
+your own scripts). The daemon runs a pass-through proxy on
+`127.0.0.1:11435` that forwards to `https://openrouter.ai/api/v1`. It's off
+by default and needs one extra dependency:
+
+```bash
+pip install -e '.[openrouter]'
+cc-buddy-bridge daemon --openrouter-proxy        # --openrouter-port to change it
+```
+
+To enable it for the installed service, put this in
+`~/.config/cc-buddy-bridge/config.toml` and restart the service:
+
+```toml
+[openrouter_proxy]
+enabled = true
+port = 11435
+```
+
+Then point your tool's OpenRouter base URL at `http://127.0.0.1:11435/v1`
+and keep using your own API key (it's forwarded, never stored or logged):
+
+```jsonc
+// OpenCode v2: opencode.json
+{ "providers": { "openrouter": { "settings": { "baseURL": "http://127.0.0.1:11435/v1" } } } }
+
+// pi: ~/.pi/agent/models.json
+{ "providers": { "openrouter": { "baseUrl": "http://127.0.0.1:11435/v1" } } }
+```
+
+```python
+# Scripts (OpenAI SDK)
+client = OpenAI(base_url="http://127.0.0.1:11435/v1", api_key=os.environ["OPENROUTER_API_KEY"])
+```
+
+What the stick sees:
+
+- Each in-flight completion counts as one running session, and stops
+  counting as soon as the response ends.
+- `model` is the exact id OpenRouter returns and `provider` is `openrouter`,
+  with all `allow_*` fields `-1`. Whichever of Claude Code or OpenRouter was
+  active most recently is the one shown.
+- Completion tokens are added to `tokens` / `tokens_today`, and `usage.cost`
+  to the spend totals. If a response has no cost, it's estimated from the
+  model's list price. These totals are saved in
+  `~/.local/share/cc-buddy-bridge/openrouter_usage.json`.
+
+Limits:
+
+- Only `chat/completions` and `completions` are tracked. Everything else,
+  including the Responses API, is relayed but not counted.
+- A stream you cancel before its final usage chunk isn't counted, although
+  OpenRouter may still bill it.
+- With your own provider keys (BYOK), `usage.cost` is what OpenRouter charges,
+  not what your provider bills you.
+- There's no tool-approval (`waiting`) state: that comes from Claude Code
+  hooks only.
+- Any local process can use the port. The proxy holds no key of its own, so
+  callers still need one.
+
+## Testing the stick's display
+
+With the daemon stopped, send sample packets that alternate between Claude Code
+and OpenRouter modes (no LLM session needed):
+
+```bash
+cc-buddy-bridge test-telemetry                 # 3 cycles, 8 s per mode
+cc-buddy-bridge test-telemetry --cycles 0      # until Ctrl-C
+cc-buddy-bridge test-telemetry --dry-run       # just print the packets
+```
 
 Firmware update detection is out of scope for now — the stick's status ack
 doesn't carry a firmware version, and upstream
