@@ -28,6 +28,7 @@ from .openrouter import (
     ResponseParser,
     cost_from_pricing,
     parse_model_pricing,
+    request_model,
 )
 
 log = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ class OpenRouterProxy:
         parser: Optional[ResponseParser] = None
         response: Optional[web.StreamResponse] = None
         if tracked:
-            self.tracker.request_started(request_id)
+            self.tracker.request_started(request_id, request_model(body))
         try:
             async with self._session.request(
                 request.method, URL(url, encoded=True), headers=headers,

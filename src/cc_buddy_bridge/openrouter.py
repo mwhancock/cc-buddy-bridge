@@ -146,6 +146,15 @@ class ResponseParser:
         u.cost = _amount(usage.get("cost"))
 
 
+def request_model(body: bytes) -> str:
+    """The model a completion request asks for, or "" if it doesn't say."""
+    try:
+        model = json.loads(body).get("model")
+    except (ValueError, AttributeError, RecursionError):
+        return ""
+    return model if isinstance(model, str) else ""
+
+
 # ---- pricing fallback ----
 
 def parse_model_pricing(payload: Any) -> dict[str, dict[str, Any]]:
@@ -198,8 +207,11 @@ class OpenRouterTracker:
         self.on_change = on_change
         self.clock = clock
 
-    def request_started(self, request_id: str) -> None:
+    def request_started(self, request_id: str, model: str = "") -> None:
         self.state.external_begin(request_id)
+        # Show OpenRouter while busy; the response may name a more exact id.
+        if model:
+            self.state.set_external_model(model, PROVIDER, at=self.clock())
         self.on_change()
 
     def model_seen(self, model: str) -> None:

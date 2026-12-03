@@ -103,7 +103,7 @@ def test_streaming_is_busy_until_finished():
 
 def test_non_streaming():
     async def scenario(h, client):
-        async with client.post("/api/v1/chat/completions", json={}) as resp:
+        async with client.post("/api/v1/chat/completions", json={"model": MODEL}) as resp:
             assert (await resp.json())["usage"] == USAGE
         await _until(lambda: h.state.running_count == 0)
         assert (h.state.tokens_today, h.state.cost_today) == (4, 0.002)

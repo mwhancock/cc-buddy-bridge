@@ -9,6 +9,7 @@ from cc_buddy_bridge.openrouter import (
     ResponseParser,
     cost_from_pricing,
     parse_model_pricing,
+    request_model,
 )
 from cc_buddy_bridge.protocol import build_heartbeat
 from cc_buddy_bridge.state import State
@@ -179,6 +180,30 @@ def test_provider_follows_latest_activity_and_allowance_is_hidden():
 
     state.set_model("claude-sonnet-4-5", "anthropic", at=clock[0] + 1)
     assert (state.provider, state.allow_5h_pct, state.allow_7d_reset) == ("anthropic", 43, 222)
+
+
+def test_request_model():
+    assert request_model(b'{"model": "a/b", "stream": true}') == "a/b"
+    for body in (b"", b"{nope", b"[1]", b'{"model": 3}', b"{}"):
+        assert request_model(body) == ""
+
+
+def test_busy_packet_already_names_openrouter():
+    tracker, state, _, _ = _tracker()
+    state.set_model("claude-sonnet-4-5", "anthropic", at=900.0)
+    state.set_allowance(42, 7, 111, 222)
+    tracker.request_started("r", MODEL)
+    hb = build_heartbeat(state)
+    assert (hb["running"], hb["model"], hb["provider"]) == (1, MODEL, "openrouter")
+    assert (hb["allow_5h_pct"], hb["allow_7d_pct"]) == (-1, -1)
+
+
+def test_heartbeat_reports_openrouter_cost_in_cad():
+    tracker, state, _, _ = _tracker()
+    state.usd_to_cad = 1.4
+    tracker.usage_recorded(CompletionUsage(model=MODEL, completion_tokens=20), 2.0)
+    hb = build_heartbeat(state)
+    assert (hb["cost_cad"], hb["tokens_used"]) == (2.8, 20)
 
 
 # ---- ledger ----
