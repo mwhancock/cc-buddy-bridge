@@ -111,3 +111,25 @@ def test_estimate_cost_realistic_record():
         + 11714 * 8.0
     ) / 1_000_000.0
     assert abs(cost - expected) < 1e-9
+
+
+# ---- provider_of ----
+
+from cc_buddy_bridge.pricing import provider_of  # noqa: E402
+
+
+def test_provider_defaults_to_anthropic():
+    assert provider_of("claude-opus-4-5-20251101") == "anthropic"
+    assert provider_of("") == "anthropic"
+
+
+def test_provider_from_env_switch():
+    assert provider_of("claude-sonnet-4-5", {"CLAUDE_CODE_USE_BEDROCK": "1"}) == "bedrock"
+    assert provider_of("claude-sonnet-4-5", {"CLAUDE_CODE_USE_VERTEX": "true"}) == "vertex"
+    assert provider_of("claude-sonnet-4-5", {"CLAUDE_CODE_USE_FOUNDRY": "1"}) == "foundry"
+    assert provider_of("claude-sonnet-4-5", {"CLAUDE_CODE_USE_BEDROCK": "0"}) == "anthropic"
+
+
+def test_provider_from_model_id_shape():
+    assert provider_of("us.anthropic.claude-sonnet-4-5-20250929-v1:0") == "bedrock"
+    assert provider_of("claude-sonnet-4-5@20250929") == "vertex"

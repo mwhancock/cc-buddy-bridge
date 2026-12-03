@@ -9,12 +9,17 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from .allowance import AllowancePoller
+from .allowance import disabled as allowance_disabled
+from .allowance import poll_interval as allowance_poll_interval
 from .audit import AuditLog
 from .ble import BuddyBLE
+from .fx import usd_to_cad
 from .ipc import IPCServer
 from .jsonl_tailer import JSONLTailer
 from .matchers import MatcherConfig, classify_command
 from .matchers import load_config as load_matcher_config
+from .pricing import provider_of
 from .protocol import (
     ENTRY_MAX_BYTES,
     HEARTBEAT_KEEPALIVE,
@@ -58,6 +63,13 @@ class Daemon:
         self.matchers = matchers if matchers is not None else load_matcher_config()
         # Per-decision append-only log; see audit.py
         self.audit = AuditLog()
+        # Claude subscription allowance (5h / 7d windows). Rate-limited and
+        # cached inside the poller; see allowance.py.
+        self.allowance = AllowancePoller()
+        # Env used to infer the provider (Bedrock/Vertex/Foundry switches).
+        # The daemon usually runs as a service without the user's shell env,
+        # so merge in settings.json's "env" block too.
+        self._provider_env = _load_provider_env()
         # tool_use_id → Future resolving to "allow" | "deny"
         self._permission_futures: dict[str, asyncio.Future[str]] = {}
         # transcript_path → hash of the last assistant content we emitted as an
@@ -105,6 +117,8 @@ class Daemon:
             asyncio.create_task(self._on_ble_connected(), name="on-connect"),
             asyncio.create_task(self._status_poller(), name="status-poller"),
             asyncio.create_task(self._update_check_loop(), name="update-check"),
+            asyncio.create_task(self._allowance_loop(), name="allowance"),
+            asyncio.create_task(self._fx_loop(), name="fx"),
         ]
         try:
             await self._shutdown.wait()
@@ -211,6 +225,62 @@ class Daemon:
                     info.current, info.latest,
                 )
             first = False
+            try:
+                await asyncio.wait_for(self._shutdown.wait(), timeout=INTERVAL)
+                return
+            except asyncio.TimeoutError:
+                pass
+
+    async def _allowance_loop(self) -> None:
+        """Poll the Claude OAuth usage endpoint every few minutes.
+
+        The fetch runs on a thread (urllib + keyring IO are blocking). The
+        poller itself enforces the minimum interval and never raises; the
+        extra try/except here keeps a surprise from killing the task.
+        """
+        if allowance_disabled():
+            log.info("allowance: disabled via CC_BUDDY_BRIDGE_NO_ALLOWANCE=1")
+            return
+        interval = allowance_poll_interval()
+        last_ok: Optional[bool] = None
+        while not self._shutdown.is_set():
+            try:
+                a = await asyncio.to_thread(self.allowance.get)
+                if a.ok != last_ok:
+                    if a.ok:
+                        log.info("allowance: 5h=%d%% 7d=%d%%", a.five_hour_pct, a.seven_day_pct)
+                    else:
+                        log.info("allowance: unavailable (no valid OAuth token or endpoint error); sending -1")
+                    last_ok = a.ok
+                self.state.set_allowance(
+                    a.five_hour_pct, a.seven_day_pct, a.five_hour_reset, a.seven_day_reset,
+                )
+                await self._push_heartbeat()
+            except Exception:  # noqa: BLE001
+                log.exception("allowance loop iteration failed")
+            try:
+                await asyncio.wait_for(self._shutdown.wait(), timeout=interval)
+                return
+            except asyncio.TimeoutError:
+                pass
+
+    async def _fx_loop(self) -> None:
+        """Refresh the USD→CAD rate. fx.usd_to_cad() serves from its 24 h
+        disk cache, so this only hits the Bank of Canada about once a day;
+        checking every 6 h just retries sooner after a failed fetch."""
+        INTERVAL = 6 * 3600
+        last: Optional[float] = None
+        while not self._shutdown.is_set():
+            try:
+                rate = await asyncio.to_thread(usd_to_cad)
+                if rate.usd_to_cad != last:
+                    log.info("fx: USD→CAD %.4f (%s%s)", rate.usd_to_cad, rate.source,
+                             f", {rate.as_of}" if rate.as_of else "")
+                    last = rate.usd_to_cad
+                self.state.usd_to_cad = rate.usd_to_cad
+                await self._push_heartbeat()
+            except Exception:  # noqa: BLE001
+                log.exception("fx loop iteration failed")
             try:
                 await asyncio.wait_for(self._shutdown.wait(), timeout=INTERVAL)
                 return
@@ -327,6 +397,15 @@ class Daemon:
                     "tokens_today": self.state.tokens_today,
                     "cost_cumulative": self.state.cost_cumulative,
                     "cost_today": self.state.cost_today,
+                    "cost_cumulative_cad": self.state.cost_cumulative_cad,
+                    "cost_today_cad": self.state.cost_today_cad,
+                    "usd_to_cad": self.state.usd_to_cad,
+                    "model": self.state.model,
+                    "provider": self.state.provider,
+                    "allow_5h_pct": self.state.allow_5h_pct,
+                    "allow_7d_pct": self.state.allow_7d_pct,
+                    "allow_5h_reset": self.state.allow_5h_reset,
+                    "allow_7d_reset": self.state.allow_7d_reset,
                     "update_available": self._update_available,
                     "pending_tool": pending.tool_name if pending else None,
                     "last_entry": self.state.entries[0].text if self.state.entries else "",
@@ -512,6 +591,12 @@ class Daemon:
         _entries: list,
     ) -> None:
         self.state.set_tokens(cumulative, today, cost_cumulative, cost_today)
+        model = self.jsonl.latest_model
+        self.state.set_model(
+            model,
+            provider_of(model, self._provider_env) if model else "",
+            at=self.jsonl.latest_model_ts,
+        )
         await self._push_heartbeat()
 
     async def _on_assistant_text(self, _transcript_path: str, text: str, _uuid: str) -> None:
@@ -660,6 +745,22 @@ def _first_text_block(content: list) -> str:
             if isinstance(text, str) and text.strip():
                 return text.strip()
     return ""
+
+
+def _load_provider_env() -> dict[str, str]:
+    """Process env overlaid with ~/.claude/settings.json's ``env`` block."""
+    import json
+    env = dict(os.environ)
+    settings_path = Path.home() / ".claude" / "settings.json"
+    try:
+        with settings_path.open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return env
+    block = data.get("env") if isinstance(data, dict) else None
+    if isinstance(block, dict):
+        env.update({str(k): str(v) for k, v in block.items()})
+    return env
 
 
 def _log_permission_config_summary(matchers: MatcherConfig) -> None:

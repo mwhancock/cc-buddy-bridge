@@ -29,6 +29,10 @@ TURN_EVENT_MAX_BYTES = 4096
 # Enforced in bytes (not chars) so the firmware's line buffer never overflows.
 ENTRY_MAX_BYTES = 60
 
+# Cap for the model id in heartbeats. Real ids ("claude-opus-4-5-20251101",
+# Bedrock "us.anthropic.claude-...-v1:0") fit; anything longer is truncated.
+MODEL_MAX_BYTES = 48
+
 # Replacement character used when we strip a codepoint the stick can't render.
 # Keep it to 1 ASCII char so it doesn't blow up byte budgets or fall into the
 # same trap the original codepoint would have (multi-byte UTF-8 sequences that
@@ -64,6 +68,19 @@ def build_heartbeat(state: State, msg: Optional[str] = None, codec: Optional[str
         "entries": [sanitize_for_stick(_format_entry(e.at, e.text, codec), codec) for e in reversed(state.entries)],
         "tokens": state.tokens_cumulative,
         "tokens_today": state.tokens_today,
+        # Telemetry. All values are ASCII (model ids are sanitized; numbers
+        # serialize as ASCII digits), so they can't introduce a multi-byte
+        # sequence for the BLE chunker to split.
+        "model": sanitize_for_stick(truncate_utf8_bytes(state.model, MODEL_MAX_BYTES), codec),
+        "provider": state.provider,
+        "cost_cad": round(state.cost_cumulative_cad, 2),
+        "tokens_used": state.tokens_cumulative,
+        # Allowance: 0-100, or -1 when unknown (no OAuth token, expired
+        # token, endpoint failure, or feature disabled).
+        "allow_5h_pct": state.allow_5h_pct,
+        "allow_7d_pct": state.allow_7d_pct,
+        # Epoch seconds when the 5-hour window resets; -1 when unknown.
+        "allow_reset": state.allow_5h_reset,
     }
     # Pulse the firmware's celebrate animation (confetti + bouncing) for the
     # few seconds after a turn ends. Honoured by data.h:_applyJson which maps

@@ -142,7 +142,8 @@ def format_line(state: Optional[dict[str, Any]], *, ascii_only: bool = False) ->
     tokens_today = state.get("tokens_today")
     if isinstance(tokens_today, int) and tokens_today >= 1_000:
         parts.append(_format_tokens(tokens_today))
-    cost_today = state.get("cost_today")
+    # Prefer the CAD figure; fall back to USD from an older daemon.
+    cost_today = state.get("cost_today_cad", state.get("cost_today"))
     if isinstance(cost_today, (int, float)) and cost_today >= 0.01:
         parts.append(f"${cost_today:.2f}")
 

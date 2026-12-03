@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
+from .fx import FALLBACK_USD_CAD
+
 
 @dataclass
 class PendingPermission:
@@ -43,17 +45,28 @@ class State:
     def __init__(self) -> None:
         self.sessions: dict[str, Session] = {}
         self.entries: list[Entry] = []
-        self.tokens_cumulative: int = 0
-        self.tokens_today: int = 0
+        # Claude Code's totals (from transcripts). The public tokens_* / cost_*
+        # properties expose them.
+        self._cc_tokens_cumulative: int = 0
+        self._cc_tokens_today: int = 0
         self.tokens_day_key: str = _today_key()
         # USD cost estimates derived from the same usage records that feed
         # tokens_*. See pricing.py. Displayed in the statusline.
-        self.cost_cumulative: float = 0.0
-        self.cost_today: float = 0.0
+        self._cc_cost_cumulative: float = 0.0
+        self._cc_cost_today: float = 0.0
+        # USD→CAD rate applied when reporting cost (see fx.py). Refreshed
+        # daily by the daemon; starts at the built-in fallback.
+        self.usd_to_cad: float = FALLBACK_USD_CAD
         # Monotonic timestamp until which heartbeats should carry
         # ``completed: true`` — the firmware's celebrate-animation trigger.
         # Pulsed by turn_end, observed by build_heartbeat.
         self.completed_until: float = 0.0
+        # Telemetry for the stick: model + billing backend, tracked separately
+        # for Claude Code and external traffic. The more recent one is shown.
+        self._cc_model: tuple[str, str, float] = ("", "", 0.0)  # model, provider, epoch
+        self._ext_model: tuple[str, str, float] = ("", "", 0.0)
+        # Claude subscription allowance (see allowance.py). -1 = unknown.
+        self._allowance: tuple[int, int, int, int] = (-1, -1, -1, -1)
 
     # ---- session lifecycle ----
 
@@ -160,10 +173,85 @@ class State:
         day = _today_key()
         if day != self.tokens_day_key:
             self.tokens_day_key = day
-        self.tokens_cumulative = cumulative
-        self.tokens_today = today
-        self.cost_cumulative = cost_cumulative
-        self.cost_today = cost_today
+        self._cc_tokens_cumulative = cumulative
+        self._cc_tokens_today = today
+        self._cc_cost_cumulative = cost_cumulative
+        self._cc_cost_today = cost_today
+
+    # "Tokens" means output tokens throughout, matching the transcript totals;
+    # prompt tokens show up in cost.
+
+    @property
+    def tokens_cumulative(self) -> int:
+        return self._cc_tokens_cumulative
+
+    @property
+    def tokens_today(self) -> int:
+        return self._cc_tokens_today
+
+    @property
+    def cost_cumulative(self) -> float:
+        return self._cc_cost_cumulative
+
+    @property
+    def cost_today(self) -> float:
+        return self._cc_cost_today
+
+    # ---- telemetry ----
+
+    @property
+    def cost_cumulative_cad(self) -> float:
+        return self.cost_cumulative * self.usd_to_cad
+
+    @property
+    def cost_today_cad(self) -> float:
+        return self.cost_today * self.usd_to_cad
+
+    def set_model(self, model: str, provider: str, at: float = 0.0) -> None:
+        """Claude Code's model. ``at`` is the transcript record's timestamp."""
+        self._cc_model = (model, provider, at)
+
+    def set_external_model(self, model: str, provider: str, at: float) -> None:
+        self._ext_model = (model, provider, at)
+
+    @property
+    def _active_model(self) -> tuple[str, str, float]:
+        if self._ext_model[0] and self._ext_model[2] >= self._cc_model[2]:
+            return self._ext_model
+        return self._cc_model
+
+    @property
+    def model(self) -> str:
+        return self._active_model[0]
+
+    @property
+    def provider(self) -> str:
+        return self._active_model[1]
+
+    def set_allowance(self, five_hour_pct: int, seven_day_pct: int,
+                      five_hour_reset: int, seven_day_reset: int) -> None:
+        self._allowance = (five_hour_pct, seven_day_pct, five_hour_reset, seven_day_reset)
+
+    def _allowance_field(self, index: int) -> int:
+        # The allowance is the Claude subscription's; it says nothing about
+        # OpenRouter, so report unknown while that's the active provider.
+        return -1 if self.provider == "openrouter" else self._allowance[index]
+
+    @property
+    def allow_5h_pct(self) -> int:
+        return self._allowance_field(0)
+
+    @property
+    def allow_7d_pct(self) -> int:
+        return self._allowance_field(1)
+
+    @property
+    def allow_5h_reset(self) -> int:
+        return self._allowance_field(2)
+
+    @property
+    def allow_7d_reset(self) -> int:
+        return self._allowance_field(3)
 
     # ---- aggregates ----
 

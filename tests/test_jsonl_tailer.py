@@ -138,3 +138,20 @@ def test_last_assistant_content_handles_missing_content(tmp_path: Path):
     tailer = _sync_sweep(tmp_path)
     content = tailer.last_assistant_content(str(jsonl))
     assert content == [{"type": "text", "text": "first"}]
+
+
+# ---- latest_model ----
+
+def test_latest_model_picks_newest_record_across_files(tmp_path):
+    _write_jsonl(tmp_path / "a.jsonl", [
+        {"timestamp": "2026-12-01T10:00:00Z", "uuid": "1",
+         "message": {"role": "assistant", "model": "claude-opus-4-5", "content": []}},
+    ])
+    _write_jsonl(tmp_path / "b.jsonl", [
+        {"timestamp": "2026-12-02T10:00:00Z", "uuid": "2",
+         "message": {"role": "assistant", "model": "claude-sonnet-4-5", "content": []}},
+        {"timestamp": "2026-12-02T10:00:01Z", "uuid": "3",
+         "message": {"role": "assistant", "model": "<synthetic>", "content": []}},
+    ])
+    tailer = _sync_sweep(tmp_path)
+    assert tailer.latest_model == "claude-sonnet-4-5"

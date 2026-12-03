@@ -70,6 +70,10 @@ class JSONLTailer:
         # Deferred callbacks collected during _consume_obj (which is sync).
         # Fired from the awatch loop (async context).
         self._pending_assistant_emits: list[tuple[str, str, str]] = []
+        # Model id of the most recent (by record timestamp) assistant message
+        # across all transcripts — i.e. the "active" model. Empty until seen.
+        self.latest_model: str = ""
+        self._latest_model_ts: float = float("-inf")
 
     async def run(self) -> None:
         if not self.root.exists():
@@ -204,6 +208,7 @@ class JSONLTailer:
 
         # Track the latest assistant content for turn-event emission.
         if msg.get("role") == "assistant":
+            self._track_model(msg.get("model"), obj.get("timestamp"))
             content = msg.get("content")
             if isinstance(content, list):
                 self._last_assistant_content[path] = content
@@ -245,6 +250,26 @@ class JSONLTailer:
             self._today_tokens_per_file[path] = self._today_tokens_per_file.get(path, 0) + out
             self._today_cost_per_file[path] = self._today_cost_per_file.get(path, 0.0) + cost
 
+    def _track_model(self, model: Any, ts: Any) -> None:
+        # Claude Code writes model="<synthetic>" for locally generated
+        # messages (e.g. interrupted turns); those aren't a real model.
+        if not isinstance(model, str) or not model or model.startswith("<"):
+            return
+        at = _parse_ts(ts)
+        if at is None:
+            # Undated record: only use it if we have nothing better.
+            if not self.latest_model:
+                self.latest_model = model
+            return
+        if at >= self._latest_model_ts:
+            self._latest_model_ts = at
+            self.latest_model = model
+
+    @property
+    def latest_model_ts(self) -> float:
+        """Epoch seconds of the record behind latest_model; 0 if undated."""
+        return max(self._latest_model_ts, 0.0)
+
     async def _emit(self) -> None:
         cumulative = sum(self._tokens_per_file.values())
         today = sum(self._today_tokens_per_file.values())
@@ -262,6 +287,18 @@ class JSONLTailer:
 
 def _today_key() -> str:
     return datetime.now().astimezone().strftime("%Y-%m-%d")
+
+
+def _parse_ts(ts: Any) -> Optional[float]:
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.timestamp()
 
 
 def _record_is_today(ts: Any, current_day: str) -> bool:

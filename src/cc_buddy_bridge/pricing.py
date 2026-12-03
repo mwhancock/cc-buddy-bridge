@@ -73,3 +73,32 @@ def estimate_cost(model_id: str, usage: dict) -> float:
         + cache_write_1h * r["cache_write_1h"]
     )
     return total / 1_000_000.0
+
+
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def provider_of(model_id: str, env: dict[str, str] | None = None) -> str:
+    """Best guess at which backend Claude Code is billing through.
+
+    Returns one of ``"anthropic"``, ``"bedrock"``, ``"vertex"``, ``"foundry"``.
+    ``env`` should merge the process environment with the ``env`` block of
+    ~/.claude/settings.json, since that's where users usually set the
+    ``CLAUDE_CODE_USE_*`` switches. Model-id shape is the fallback signal:
+    Bedrock ids carry an ``anthropic.`` prefix or an ARN, Vertex ids pin a
+    version with ``@``.
+    """
+    env = env or {}
+    for var, name in (
+        ("CLAUDE_CODE_USE_BEDROCK", "bedrock"),
+        ("CLAUDE_CODE_USE_VERTEX", "vertex"),
+        ("CLAUDE_CODE_USE_FOUNDRY", "foundry"),
+    ):
+        if str(env.get(var, "")).strip().lower() in _TRUTHY:
+            return name
+    m = (model_id or "").lower()
+    if m.startswith("arn:aws:bedrock") or "anthropic.claude" in m:
+        return "bedrock"
+    if m.startswith("claude") and "@" in m:
+        return "vertex"
+    return "anthropic"

@@ -175,3 +175,11 @@ def test_format_tokens_and_cost_appear_together():
     out = format_line(state)
     # Tokens render before cost (input → derived spend reads naturally L→R).
     assert out.index("1.2M") < out.index("$4.20")
+
+
+def test_format_cost_prefers_cad():
+    state = {"ble_connected": True, "sec": True, "battery_pct": 80,
+             "cost_today": 1.00, "cost_today_cad": 1.40}
+    out = format_line(state)
+    assert "$1.40" in out
+    assert "$1.00" not in out

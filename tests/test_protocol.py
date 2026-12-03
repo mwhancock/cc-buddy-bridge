@@ -317,3 +317,60 @@ def test_build_heartbeat_no_codec_strips_cjk():
     snap = build_heartbeat(s, codec=None)
     assert "你好世界" not in snap["entries"][0]
     assert "?" in snap["entries"][0]
+
+
+# ---- telemetry fields ----
+
+def test_heartbeat_telemetry_defaults_unknown():
+    hb = build_heartbeat(State())
+    assert hb["model"] == ""
+    assert hb["provider"] == ""
+    assert hb["cost_cad"] == 0.0
+    assert "cost_usd" not in hb
+    assert hb["tokens_used"] == 0
+    assert hb["allow_5h_pct"] == -1
+    assert hb["allow_7d_pct"] == -1
+    assert hb["allow_reset"] == -1
+
+
+def test_heartbeat_telemetry_populated():
+    s = State()
+    s.set_tokens(1234, 56, cost_cumulative=3.14159, cost_today=0.5)
+    s.set_model("claude-opus-4-5-20251101", "anthropic")
+    s.set_allowance(42, 7, 1796320800, 1796688000)
+    s.usd_to_cad = 1.4
+    hb = build_heartbeat(s)
+    assert hb["model"] == "claude-opus-4-5-20251101"
+    assert hb["provider"] == "anthropic"
+    assert hb["cost_cad"] == 4.40  # 3.14159 USD × 1.4
+    assert hb["tokens_used"] == 1234
+    assert hb["allow_5h_pct"] == 42
+    assert hb["allow_7d_pct"] == 7
+    assert hb["allow_reset"] == 1796320800
+
+
+def test_heartbeat_with_telemetry_and_cjk_chunks_cleanly():
+    """New fields are ASCII; CJK entries alongside them must still never be
+    split mid-codepoint at any MTU, and chunks must reassemble exactly."""
+    s = State()
+    s.set_model("claude-sonnet-4-5", "bedrock")
+    s.set_allowance(99, 50, 1796320800, -1)
+    s.set_tokens(10, 10, 1.0, 1.0)
+    for _ in range(4):
+        s.add_entry("中文测试 émoji 🎉 mixed", at=0)
+    data = encode(build_heartbeat(s, codec=None))
+    for mtu_payload in (20, 23, 61, 182, 244):
+        chunks = _utf8_safe_chunks(data, mtu_payload)
+        assert b"".join(chunks) == data
+        for c in chunks:
+            assert len(c) <= mtu_payload
+            c.decode("utf-8")  # raises if a chunk ends mid-codepoint
+    assert LineAssembler().feed(data)[0]["allow_5h_pct"] == 99
+
+
+def test_heartbeat_model_is_sanitized_and_capped():
+    s = State()
+    s.set_model("claude-ünïcode-" + "x" * 100, "anthropic")
+    hb = build_heartbeat(s)
+    assert hb["model"].isascii()
+    assert len(hb["model"].encode()) <= 48
