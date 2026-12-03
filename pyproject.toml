@@ -31,7 +31,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = ["pytest>=8.0", "ruff>=0.6", "aiohttp>=3.9"]
+# Optional: the local OpenRouter pass-through proxy (off by default).
+openrouter = ["aiohttp>=3.9"]
+# Optional: read the Claude Code OAuth token from the Secret Service keyring
+# (GNOME Keyring / KWallet) for the allowance poller. Without it we fall back
+# to ~/.claude/.credentials.json and libsecret's `secret-tool` CLI.
+keyring = ["secretstorage>=3.3; sys_platform == 'linux'"]
 
 [project.scripts]
 cc-buddy-bridge = "cc_buddy_bridge.cli:main"
