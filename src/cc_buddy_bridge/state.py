@@ -1,4 +1,5 @@
-"""In-memory aggregated state across all live Claude Code sessions."""
+"""In-memory aggregated state across all live Claude Code sessions, plus
+external API traffic (the OpenRouter proxy)."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from .fx import FALLBACK_USD_CAD
+from .usage_ledger import UsageLedger
 
 
 @dataclass
@@ -46,7 +48,7 @@ class State:
         self.sessions: dict[str, Session] = {}
         self.entries: list[Entry] = []
         # Claude Code's totals (from transcripts). The public tokens_* / cost_*
-        # properties expose them.
+        # properties add external_usage on top.
         self._cc_tokens_cumulative: int = 0
         self._cc_tokens_today: int = 0
         self.tokens_day_key: str = _today_key()
@@ -54,6 +56,11 @@ class State:
         # tokens_*. See pricing.py. Displayed in the statusline.
         self._cc_cost_cumulative: float = 0.0
         self._cc_cost_today: float = 0.0
+        # Usage with no transcript (OpenRouter proxy). In-memory here; the
+        # daemon swaps in a persisted ledger.
+        self.external_usage = UsageLedger()
+        # Ids of in-flight external completions.
+        self.external_inflight: set[str] = set()
         # USD→CAD rate applied when reporting cost (see fx.py). Refreshed
         # daily by the daemon; starts at the built-in fallback.
         self.usd_to_cad: float = FALLBACK_USD_CAD
@@ -93,6 +100,14 @@ class State:
         s = self.sessions.get(session_id)
         if s is not None:
             s.running = False
+
+    # ---- external (proxied) completions ----
+
+    def external_begin(self, request_id: str) -> None:
+        self.external_inflight.add(request_id)
+
+    def external_end(self, request_id: str) -> None:
+        self.external_inflight.discard(request_id)
 
     # ---- permission lifecycle ----
 
@@ -183,19 +198,19 @@ class State:
 
     @property
     def tokens_cumulative(self) -> int:
-        return self._cc_tokens_cumulative
+        return self._cc_tokens_cumulative + int(self.external_usage.cumulative["completion_tokens"])
 
     @property
     def tokens_today(self) -> int:
-        return self._cc_tokens_today
+        return self._cc_tokens_today + int(self.external_usage.today["completion_tokens"])
 
     @property
     def cost_cumulative(self) -> float:
-        return self._cc_cost_cumulative
+        return self._cc_cost_cumulative + self.external_usage.cumulative["cost"]
 
     @property
     def cost_today(self) -> float:
-        return self._cc_cost_today
+        return self._cc_cost_today + self.external_usage.today["cost"]
 
     # ---- telemetry ----
 
@@ -257,11 +272,12 @@ class State:
 
     @property
     def total(self) -> int:
-        return len(self.sessions)
+        # Each in-flight external completion counts as a running session.
+        return len(self.sessions) + len(self.external_inflight)
 
     @property
     def running_count(self) -> int:
-        return sum(1 for s in self.sessions.values() if s.running)
+        return sum(1 for s in self.sessions.values() if s.running) + len(self.external_inflight)
 
     @property
     def waiting_count(self) -> int:

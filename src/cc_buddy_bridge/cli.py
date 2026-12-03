@@ -7,8 +7,10 @@ import asyncio
 import logging
 import signal
 import sys
+from dataclasses import replace
 
 from . import __version__
+from .config import load_openrouter_config, valid_port
 from .daemon import Daemon
 from .ipc import make_transport
 
@@ -23,6 +25,13 @@ def main(argv: list[str] | None = None) -> int:
     p_daemon.add_argument("--device-name", default="Claude", help="BLE name prefix to match (default: Claude)")
     p_daemon.add_argument("--device-address", default=None, help="BLE address to connect to (skips scan)")
     p_daemon.add_argument("--log-level", default="INFO")
+    p_daemon.add_argument(
+        "--openrouter-proxy", action=argparse.BooleanOptionalAction, default=None,
+        help="Run the local OpenRouter pass-through proxy on 127.0.0.1 "
+             "(default: off, or [openrouter_proxy] in config.toml)",
+    )
+    p_daemon.add_argument("--openrouter-port", type=_port, default=None,
+                          help="Proxy port (default: 11435)")
 
     p_install = sub.add_parser("install", help="Register hooks in ~/.claude/settings.json")
     p_install.add_argument(
@@ -136,6 +145,16 @@ def main(argv: list[str] | None = None) -> int:
     return 1
 
 
+def _port(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if not valid_port(value):
+        raise argparse.ArgumentTypeError(f"invalid port: {raw!r}")
+    return value
+
+
 def _run_daemon(args: argparse.Namespace) -> int:
     logging.basicConfig(
         level=getattr(logging, args.log_level.upper(), logging.INFO),
@@ -157,7 +176,14 @@ def _run_daemon(args: argparse.Namespace) -> int:
         )
         return 2
 
+    openrouter = load_openrouter_config()
+    if args.openrouter_proxy is not None:
+        openrouter = replace(openrouter, enabled=args.openrouter_proxy)
+    if args.openrouter_port is not None:
+        openrouter = replace(openrouter, port=args.openrouter_port)
+
     daemon = Daemon(
+        openrouter=openrouter,
         socket_path=args.socket,
         device_name_prefix=args.device_name,
         device_address=args.device_address,

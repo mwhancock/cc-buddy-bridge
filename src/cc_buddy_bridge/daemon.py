@@ -14,11 +14,13 @@ from .allowance import disabled as allowance_disabled
 from .allowance import poll_interval as allowance_poll_interval
 from .audit import AuditLog
 from .ble import BuddyBLE
+from .config import OpenRouterProxyConfig
 from .fx import usd_to_cad
 from .ipc import IPCServer
 from .jsonl_tailer import JSONLTailer
 from .matchers import MatcherConfig, classify_command
 from .matchers import load_config as load_matcher_config
+from .openrouter import OpenRouterTracker
 from .pricing import provider_of
 from .protocol import (
     ENTRY_MAX_BYTES,
@@ -28,6 +30,8 @@ from .protocol import (
     truncate_utf8_bytes,
 )
 from .state import State
+from .usage_ledger import UsageLedger
+from .usage_ledger import default_path as usage_ledger_path
 from .version_check import check as version_check
 
 # Entry text is prefixed with a 2-byte marker ("> ", "@ ", "+ ") before being
@@ -51,8 +55,14 @@ class Daemon:
         device_name_prefix: str = "Claude",
         device_address: Optional[str] = None,
         matchers: Optional[MatcherConfig] = None,
+        openrouter: Optional[OpenRouterProxyConfig] = None,
     ) -> None:
         self.state = State()
+        # Loaded even with the proxy off, so today's totals don't vanish.
+        self.state.external_usage = UsageLedger(usage_ledger_path())
+        self._openrouter = openrouter or OpenRouterProxyConfig()
+        # Strong refs to fire-and-forget heartbeat pushes.
+        self._push_tasks: set[asyncio.Task] = set()
         self.ipc = IPCServer(self._handle_ipc, socket_path=socket_path) if socket_path else IPCServer(self._handle_ipc)
         self.ble = BuddyBLE(
             on_message=self._handle_ble,
@@ -109,6 +119,7 @@ class Daemon:
     async def run(self) -> None:
         _log_permission_config_summary(self.matchers)
         await self.ipc.start()
+        proxy = await self._start_openrouter_proxy()
         tasks = [
             asyncio.create_task(self.ipc.serve_forever(), name="ipc"),
             asyncio.create_task(self.ble.run(), name="ble"),
@@ -123,6 +134,8 @@ class Daemon:
         try:
             await self._shutdown.wait()
         finally:
+            if proxy is not None:
+                await proxy.stop()
             for t in tasks:
                 t.cancel()
             for pend in list(self._pending_turn_ends.values()):
@@ -135,6 +148,33 @@ class Daemon:
 
     async def shutdown(self) -> None:
         self._shutdown.set()
+
+    # ---- openrouter proxy ----
+
+    async def _start_openrouter_proxy(self) -> Optional[Any]:
+        """Start the proxy if enabled. A failure is logged, not fatal: the
+        Claude Code bridge keeps working without it."""
+        if not self._openrouter.enabled:
+            return None
+        try:
+            from .openrouter_proxy import OpenRouterProxy
+        except ImportError as e:
+            log.error("openrouter proxy disabled: %s. Install it with: pip install -e '.[openrouter]'", e)
+            return None
+        tracker = OpenRouterTracker(self.state, self._schedule_heartbeat)
+        proxy = OpenRouterProxy(tracker, port=self._openrouter.port)
+        try:
+            await proxy.start()
+        except OSError as e:
+            log.error("openrouter proxy disabled: cannot listen on port %d: %s", self._openrouter.port, e)
+            return None
+        return proxy
+
+    def _schedule_heartbeat(self) -> None:
+        """Push without making the caller wait on a BLE write."""
+        task = asyncio.create_task(self._push_heartbeat())
+        self._push_tasks.add(task)
+        task.add_done_callback(self._push_tasks.discard)
 
     # ---- heartbeat loop ----
 
@@ -406,6 +446,11 @@ class Daemon:
                     "allow_7d_pct": self.state.allow_7d_pct,
                     "allow_5h_reset": self.state.allow_5h_reset,
                     "allow_7d_reset": self.state.allow_7d_reset,
+                    "openrouter": {
+                        "inflight": len(self.state.external_inflight),
+                        "today": self.state.external_usage.today,
+                        "cumulative": self.state.external_usage.cumulative,
+                    },
                     "update_available": self._update_available,
                     "pending_tool": pending.tool_name if pending else None,
                     "last_entry": self.state.entries[0].text if self.state.entries else "",
